@@ -1,13 +1,13 @@
 {
     "domain": "sip_core",
-    "name": "SIP Core",
+    "name": "SIP Core (LucasPog Popup)",
     "after_dependencies": [
         "frontend",
         "lovelace",
         "hassio"
     ],
     "codeowners": [
-        "@TECH7Fox"
+        "@Lucaspog"
     ],
     "dependencies": [
         "http"
