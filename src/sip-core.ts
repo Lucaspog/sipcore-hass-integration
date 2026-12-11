@@ -4,6 +4,7 @@ import { EndEvent, PeerConnectionEvent, IncomingEvent, IceCandidateEvent, RTCSes
 import pjson from "../package.json";
 
 const version = pjson.version;
+const ASTERISK_ADDON_SLUG = "3e533915_asterisk";
 
 console.info(
     `%c SIP-CORE %c ${version} `,
@@ -86,7 +87,6 @@ export class SIPCore {
     public RTCSession: RTCSession | null = null;
 
     public version: string = version;
-    public hass: any;
     public user!: User;
     public config!: SIPCoreConfig;
 
@@ -97,13 +97,28 @@ export class SIPCore {
 
     private wssUrl!: string;
     private iceCandidateTimeout: ReturnType<typeof setTimeout> | null = null;
-    private visibilityRecoveryTimeout: ReturnType<typeof setTimeout> | null = null;
 
     public remoteAudioStream: MediaStream | null = null;
     public remoteVideoStream: MediaStream | null = null;
 
     public incomingAudio: HTMLAudioElement | null = null;
     public outgoingAudio: HTMLAudioElement | null = null;
+
+    private _hass: any;
+
+    /**
+     * Return the current Home Assistant frontend object. HA replaces this
+     * object as state updates arrive, so retaining the constructor snapshot
+     * can leave camera proxy URLs with an expired token.
+     */
+    get hass(): any {
+        const homeAssistant = document.querySelector("home-assistant") as any;
+        return homeAssistant?.hass ?? this._hass;
+    }
+
+    set hass(hass: any) {
+        this._hass = hass;
+    }
 
     constructor() {
         // Get hass instance
@@ -139,21 +154,21 @@ export class SIPCore {
         }
 
         // async fetch ingress entry
-        const token = this.hass.auth.data.access_token;
         try {
-            const resp = await fetch("/api/sip-core/asterisk-ingress", {
+            const resp = await this.hass.fetchWithAuth("/api/sip-core/asterisk-ingress", {
                 method: "GET",
-                headers: {
-                    Authorization: `Bearer ${token}`,
-                },
             });
             if (resp.ok) {
                 const data = await resp.json();
+                if (!data.ingress_entry) {
+                    throw new Error("Ingress response did not contain ingress_entry");
+                }
                 const wssProtocol = window.location.protocol == "https:" ? "wss" : "ws";
                 console.debug("Ingress entry fetched:", data.ingress_entry);
                 return `${wssProtocol}://${window.location.host}${data.ingress_entry}/ws`;
             } else {
-                throw new Error(`Failed to fetch ingress entry: ${resp.statusText}`);
+                const responseText = await resp.text();
+                throw new Error(`Failed to fetch ingress entry: HTTP ${resp.status} ${resp.statusText}: ${responseText}`);
             }
         } catch (error) {
             console.error("Error fetching ingress entry:", error);
@@ -270,37 +285,6 @@ export class SIPCore {
         }
     }
 
-    /**
-     * Browsers suspend a hidden tab's JS timers (including the UA's own
-     * heartbeat/registration-retry timers), which can leave the WebSocket
-     * silently dead by the time the tab becomes visible again - most
-     * noticeable on an always-on kiosk display whose screen turns off on a
-     * timer. Neither `registered`/`unregistered`/`registrationFailed` fire in
-     * that case, since nothing ever told the UA the transport failed. Watch
-     * for the page becoming visible again and, if the UA still isn't
-     * registered a few seconds later (and no call is in progress), restart
-     * it explicitly rather than leaving the client silently unreachable
-     * until something else notices.
-     */
-    private setupVisibilityRecovery() {
-        document.addEventListener("visibilitychange", () => {
-            if (document.visibilityState !== "visible") return;
-            if (this.visibilityRecoveryTimeout != null) {
-                clearTimeout(this.visibilityRecoveryTimeout);
-            }
-            this.visibilityRecoveryTimeout = setTimeout(() => {
-                this.visibilityRecoveryTimeout = null;
-                if (document.visibilityState !== "visible") return;
-                if (this.registered) return;
-                if (this.callState !== CALLSTATE.IDLE) return; // never interrupt an active call
-                console.warn("SIP Core: still unregistered after becoming visible again, reconnecting...");
-                this.ua.stop();
-                this.ua = this.setupUA();
-                this.ua.start();
-            }, 4000);
-        });
-    }
-
     private startCallTimer() {
         this.callTimerHandle = setInterval(() => {
             this.triggerUpdate();
@@ -337,7 +321,6 @@ export class SIPCore {
 
         console.debug(`Connecting to ${this.wssUrl}...`);
         this.ua.start();
-        this.setupVisibilityRecovery();
         if (this.config.popup_config !== null) {
             this.setupPopup();
         }
@@ -374,12 +357,8 @@ export class SIPCore {
     }
 
     private async fetchConfig(hass: any): Promise<SIPCoreConfig> {
-        const token = hass.auth.data.access_token;
-        const resp = await fetch("/api/sip-core/config?t=" + Date.now(), {
+        const resp = await hass.fetchWithAuth("/api/sip-core/config?t=" + Date.now(), {
             method: "GET",
-            headers: {
-                Authorization: `Bearer ${token}`,
-            },
         });
         if (resp.ok) {
             const config: SIPCoreConfig = await resp.json();
@@ -636,11 +615,27 @@ export class SIPCore {
 
     private async createHassioSession(): Promise<void> {
         try {
-            const resp: { session: string } = await this.hass.callWS({
-                type: "supervisor/api",
-                endpoint: "/ingress/session",
-                method: "post",
-            });
+            let resp: { session: string };
+            try {
+                // HA 2026.12 restricts the generic Supervisor API tunnel to
+                // administrators. The dedicated command checks access to this
+                // add-on's ingress panel for the current user instead.
+                resp = await this.hass.callWS({
+                    type: "supervisor/ingress/session",
+                    slug: ASTERISK_ADDON_SLUG,
+                });
+            } catch (error) {
+                if ((error as any)?.code !== "unknown_command") {
+                    throw error;
+                }
+                // Keep compatibility with HA releases before the dedicated
+                // ingress commands were added.
+                resp = await this.hass.callWS({
+                    type: "supervisor/api",
+                    endpoint: "/ingress/session",
+                    method: "post",
+                });
+            }
             this.setIngressCookie(resp.session);
         } catch (error) {
             if ((error as any)?.code === "unknown_command") {
@@ -653,12 +648,22 @@ export class SIPCore {
     }
 
     private async validateHassioSession(session: string) {
-        await this.hass.callWS({
-            type: "supervisor/api",
-            endpoint: "/ingress/validate_session",
-            method: "post",
-            data: { session },
-        });
+        try {
+            await this.hass.callWS({
+                type: "supervisor/ingress/validate_session",
+                session,
+            });
+        } catch (error) {
+            if ((error as any)?.code !== "unknown_command") {
+                throw error;
+            }
+            await this.hass.callWS({
+                type: "supervisor/api",
+                endpoint: "/ingress/validate_session",
+                method: "post",
+                data: { session },
+            });
+        }
         this.setIngressCookie(session);
     }
 

@@ -4,8 +4,7 @@ from pathlib import Path
 from homeassistant.core import HomeAssistant
 from homeassistant.components.http import StaticPathConfig
 from aiohttp.web import Request, Response
-from homeassistant.components.hassio.const import DOMAIN as HASSIO_DOMAIN
-from homeassistant.components.hassio.handler import HassIO, get_supervisor_client
+from homeassistant.components.hassio.handler import get_supervisor_client
 from homeassistant.helpers.http import HomeAssistantView
 from homeassistant.config_entries import ConfigEntry
 from .const import ASTERISK_ADDON_SLUG, DOMAIN, JS_FILENAME, JS_URL_PATH
@@ -136,17 +135,16 @@ class AsteriskIngressView(HomeAssistantView):
 
     async def get(self, request: Request) -> Response:
         hass: HomeAssistant = request.app["hass"]
-        hassio: HassIO | None = hass.data.get(HASSIO_DOMAIN)
-        if not hassio:
-            return self.json({"error": "supervisor not available"}, status_code=503)
-
-        supervisor_client = get_supervisor_client(hass)
         try:
+            # Home Assistant 2026.12 no longer stores a HassIO wrapper in
+            # hass.data. Use the supported accessor, which builds its client
+            # from the Supervisor connection (including the Unix socket).
+            supervisor_client = get_supervisor_client(hass)
             addon_info = await supervisor_client.addons.addon_info(ASTERISK_ADDON_SLUG)
             ingress_entry = addon_info.ingress_entry
             if not ingress_entry:
                 raise ValueError("Ingress entry not found for Asterisk add-on")
             return self.json({"ingress_entry": ingress_entry})
         except Exception as err:
-            logger.error(f"Error fetching Asterisk add-on info: {err}")
-            return self.json({"error": "Failed to fetch add-on info"}, status_code=500)
+            logger.error("Error fetching Asterisk add-on info: %s", err)
+            return self.json({"error": f"Failed to fetch add-on info: {err}"}, status_code=503)

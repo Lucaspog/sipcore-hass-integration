@@ -7,13 +7,6 @@ interface Extension {
     name: string;
     extension: string;
     camera_entity: string | null;
-    stream_name?: string | null;
-    go2rtc_stream?: string | null;
-    go2rtc_url?: string | null;
-    go2rtc_stream_url?: string | null;
-    go2rtc_ingress?: boolean | null;
-    go2rtc_addon_slug?: string | null;
-    live_provider?: string | null;
 }
 
 enum ButtonType {
@@ -34,9 +27,8 @@ interface PopupConfig {
     large: boolean | undefined;
     auto_open: boolean;
     hide_header_button?: boolean;
+    dark_mode?: boolean;
 }
-
-const DEFAULT_AUDIO_DEVICE_ID = "__default__";
 
 @customElement("sip-call-dialog")
 class SIPCallDialog extends LitElement {
@@ -68,20 +60,9 @@ class SIPCallDialog extends LitElement {
     private currentCamera: string = "";
 
     @state()
-    private cameraImageCacheBuster = Date.now();
+    private expanded: boolean | null = null;
 
-    @state()
-    private cameraStreamFailed = false;
-
-    @state()
-    private go2rtcIngressFrameUrl = "";
-
-    @state()
-    private go2rtcIngressFailed = false;
-
-    private go2rtcIngressKey = "";
-
-    private cameraRefreshInterval: number | undefined;
+    private closeTimer: number | undefined;
 
     constructor() {
         super();
@@ -129,6 +110,18 @@ class SIPCallDialog extends LitElement {
                 --mdc-dialog-min-width: 600px;
             }
 
+            ha-dialog[dark] {
+                color-scheme: dark;
+                --ha-dialog-surface-background: #111318;
+                --mdc-theme-surface: #111318;
+                --primary-background-color: #111318;
+                --card-background-color: #191c22;
+                --secondary-background-color: #292d35;
+                --primary-text-color: #f4f5f7;
+                --secondary-text-color: #b6bbc5;
+                --divider-color: rgba(255, 255, 255, 0.12);
+            }
+
             ha-dialog[large] {
                 --dialog-content-padding: 0;
                 --mdc-dialog-min-width: 90vw;
@@ -142,27 +135,15 @@ class SIPCallDialog extends LitElement {
                 display: block;
             }
 
-            hui-image {
+            webrtc-camera {
+                height: 100%;
                 width: 100%;
                 display: block;
             }
 
-            .sip-camera-image {
-                display: block;
+            webrtc-camera video {
                 width: 100%;
                 height: 100%;
-                object-fit: contain;
-                background: #000;
-            }
-
-            .sip-camera-frame {
-                display: block;
-                width: 100%;
-                height: 100%;
-                min-height: 320px;
-                border: 0;
-                background: #000;
-                overflow: hidden;
             }
 
             #remoteVideo {
@@ -190,11 +171,68 @@ class SIPCallDialog extends LitElement {
                 color: var(--label-badge-red);
             }
 
-            .deny-button,
-            .accept-button,
-            .audio-button {
-                --mdc-icon-button-size: 64px;
-                --mdc-icon-size: 32px;
+            .control-button {
+                display: flex;
+                width: 88px;
+                height: 88px;
+                min-height: 88px;
+                padding: 10px;
+                flex-direction: column;
+                align-items: center;
+                justify-content: center;
+                gap: 0;
+                border: 0;
+                border-radius: 20px;
+                color: var(--primary-text-color);
+                background: var(--secondary-background-color);
+                font: inherit;
+                cursor: pointer;
+                touch-action: manipulation;
+                -webkit-tap-highlight-color: transparent;
+                transition: transform 120ms ease, filter 120ms ease;
+            }
+
+            .control-button ha-icon {
+                --mdc-icon-size: 40px;
+                width: 40px;
+                height: 40px;
+            }
+
+            .control-button:active {
+                transform: scale(0.96);
+                filter: brightness(0.92);
+            }
+
+            .control-button:disabled {
+                cursor: not-allowed;
+                opacity: 0.45;
+            }
+
+            .control-button:focus-visible {
+                outline: 3px solid var(--primary-color);
+                outline-offset: 3px;
+            }
+
+            .answer-button {
+                background: var(--success-color, var(--label-badge-green));
+                color: white;
+            }
+
+            .key-button {
+                background: #f2b84b;
+                color: #201704;
+                box-shadow: 0 3px 12px rgba(242, 184, 75, 0.38);
+            }
+
+            .key-button ha-icon {
+                --mdc-icon-size: 46px;
+                width: 46px;
+                height: 46px;
+            }
+
+            .end-call-button {
+                background: var(--error-color, var(--label-badge-red));
+                color: white;
             }
 
             .row {
@@ -206,8 +244,18 @@ class SIPCallDialog extends LitElement {
             .bottom-row {
                 display: flex;
                 justify-content: space-between;
-                padding: 12px 16px;
+                align-items: center;
+                gap: 20px;
+                padding: 16px 24px;
                 border-top: 1px solid var(--divider-color);
+                background: var(--card-background-color, var(--primary-background-color));
+            }
+
+            .control-group {
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                gap: 12px;
             }
 
             .content {
@@ -215,7 +263,57 @@ class SIPCallDialog extends LitElement {
                 justify-content: center;
                 align-items: center;
                 min-height: 300px;
+                height: min(56.25vw, calc(100vh - 330px));
+                max-height: 760px;
+                aspect-ratio: 16 / 9;
                 width: 100%;
+                overflow: hidden;
+            }
+
+            .content > video,
+            .content > ha-camera-stream,
+            .content > webrtc-camera {
+                min-width: 0;
+                min-height: 0;
+                max-width: 100%;
+                max-height: 100%;
+                object-fit: contain;
+            }
+
+            @media (max-width: 700px) {
+                .bottom-row {
+                    flex-wrap: wrap;
+                    justify-content: space-around;
+                    gap: 8px;
+                    padding: 12px;
+                }
+
+                .action-group {
+                    order: 3;
+                    width: 100%;
+                }
+
+                .control-button {
+                    width: 88px;
+                    height: 88px;
+                    min-height: 88px;
+                    padding: 8px;
+                    border-radius: 16px;
+                }
+
+                .control-button ha-icon {
+                    --mdc-icon-size: 30px;
+                    width: 30px;
+                    height: 30px;
+                }
+
+            }
+
+            @media (max-height: 600px) {
+                .content {
+                    min-height: 180px;
+                    height: calc(100vh - 250px);
+                }
             }
 
             .form {
@@ -247,7 +345,30 @@ class SIPCallDialog extends LitElement {
             }
         }
         this.updateButtonState();
+        this.updateWebRTCCamera();
     };
+
+    updateWebRTCCamera() {
+        const element = this.renderRoot.querySelector('webrtc-camera') as any;
+        if (element && this.currentCamera) {
+            if (!element.config || element.config.entity !== this.currentCamera) {
+                element.setConfig({
+                    entity: this.currentCamera,
+                    muted: true,
+                    ui: false, // Disable custom UI buttons
+                });
+                element.hass = this.hass;
+                // Disable native video controls
+                if (element.video) {
+                    element.video.controls = false;
+                }
+                // Trigger connection
+                if (element.onconnect) {
+                    element.onconnect();
+                }
+            }
+        }
+    }
 
     connectedCallback() {
         super.connectedCallback();
@@ -255,292 +376,125 @@ class SIPCallDialog extends LitElement {
 
         if (this.config.auto_open !== false) {
             window.addEventListener("sipcore-call-started", this.openPopup);
-            window.addEventListener("sipcore-call-ended", this.closePopup);
+            window.addEventListener("sipcore-call-ended", this.handleCallEnded);
         } else {
             window.addEventListener("sipcore-call-started", this.updateHandler);
-            window.addEventListener("sipcore-call-ended", this.updateHandler);
+            window.addEventListener("sipcore-call-ended", this.handleCallEnded);
         }
     }
 
     disconnectedCallback() {
         super.disconnectedCallback();
         window.removeEventListener("sipcore-update", this.updateHandler);
-        this.stopCameraRefresh();
 
         if (this.config.auto_open !== false) {
             window.removeEventListener("sipcore-call-started", this.openPopup);
-            window.removeEventListener("sipcore-call-ended", this.closePopup);
+            window.removeEventListener("sipcore-call-ended", this.handleCallEnded);
         } else {
             window.removeEventListener("sipcore-call-started", this.updateHandler);
-            window.removeEventListener("sipcore-call-ended", this.updateHandler);
+            window.removeEventListener("sipcore-call-ended", this.handleCallEnded);
         }
+        this.clearCloseTimer();
     }
 
     openPopup() {
+        this.clearCloseTimer();
         this.open = true;
         this.requestUpdate();
     }
 
     closePopup() {
+        this.clearCloseTimer();
         this.open = false;
-        this.stopCameraRefresh();
-        this.go2rtcIngressKey = "";
-        this.go2rtcIngressFrameUrl = "";
-        this.go2rtcIngressFailed = false;
         this.requestUpdate();
     }
 
-    private ensureCameraRefresh(camera: string) {
-        if (this.currentCamera !== camera) {
-            this.currentCamera = camera;
-            this.cameraImageCacheBuster = Date.now();
+    private clearCloseTimer() {
+        if (this.closeTimer !== undefined) {
+            window.clearTimeout(this.closeTimer);
+            this.closeTimer = undefined;
+        }
+    }
+
+    private handleCallEnded = (event: Event) => {
+        this.updateHandler(event);
+        this.clearCloseTimer();
+        if (!this.open) return;
+
+        this.closeTimer = window.setTimeout(() => {
+            this.closeTimer = undefined;
+            // A new call may have arrived while the grace period was running.
+            if (sipCore.RTCSession === null) this.closePopup();
+        }, 15000);
+    };
+
+    private async endCallAndClose() {
+        const session = sipCore.RTCSession;
+        if (!session) {
+            this.closePopup();
+            return;
         }
 
-        if (this.cameraRefreshInterval !== undefined) return;
+        let timeout: number | undefined;
+        const onCallEnded = () => {
+            if (timeout !== undefined) window.clearTimeout(timeout);
+            this.closePopup();
+        };
 
-        this.cameraRefreshInterval = window.setInterval(() => {
-            if (!this.open || !this.currentCamera || sipCore.callState === CALLSTATE.IDLE) {
-                this.stopCameraRefresh();
-                return;
+        window.addEventListener("sipcore-call-ended", onCallEnded, { once: true });
+        timeout = window.setTimeout(() => {
+            window.removeEventListener("sipcore-call-ended", onCallEnded);
+            if (sipCore.RTCSession !== session) {
+                this.closePopup();
+            } else {
+                console.error("SIP Core: hangup was not confirmed; leaving the call popup open.");
+                this.requestUpdate();
             }
-
-            this.cameraImageCacheBuster = Date.now();
-            this.requestUpdate();
-        }, 1000);
-    }
-
-    private stopCameraRefresh() {
-        if (this.cameraRefreshInterval === undefined) return;
-
-        window.clearInterval(this.cameraRefreshInterval);
-        this.cameraRefreshInterval = undefined;
-    }
-
-    private getCameraImageUrl(camera: string) {
-        const stateObj = this.hass?.states?.[camera];
-        const entityPicture = stateObj?.attributes?.entity_picture as string | undefined;
-        const accessToken = stateObj?.attributes?.access_token as string | undefined;
-        const baseUrl = entityPicture || `/api/camera_proxy/${camera}${accessToken ? `?token=${accessToken}` : ""}`;
-        const separator = baseUrl.includes("?") ? "&" : "?";
-
-        return `${baseUrl}${separator}sipcore_ts=${this.cameraImageCacheBuster}`;
-    }
-
-    private getGo2RTCFrameUrl(extension?: Extension) {
-        const streamName = extension?.stream_name || extension?.go2rtc_stream || "";
-        const configuredUrl = extension?.go2rtc_stream_url || extension?.go2rtc_url || "";
-        if (!streamName || !configuredUrl) return "";
-
-        let url = configuredUrl.trim();
-        if (!url) return "";
-
-        if (url.includes("/api/homekit")) {
-            url = url.split("/api/homekit")[0];
-        } else if (url.includes("/api/webtorrent")) {
-            url = url.split("/api/webtorrent")[0];
-        }
-
-        if (!url.includes("stream.html")) {
-            url = `${url.replace(/\/$/, "")}/stream.html`;
-        }
-
-        const separator = url.includes("?") ? "&" : "?";
-        const mode = extension?.live_provider === "webrtc" ? "webrtc" : "mse";
-
-        return `${url}${separator}src=${encodeURIComponent(streamName)}&mode=${encodeURIComponent(mode)}&width=100%`;
-    }
-
-    private async ensureGo2RTCIngressFrameUrl(extension?: Extension) {
-        const streamName = extension?.stream_name || extension?.go2rtc_stream || "";
-        if (!this.hass || !streamName || !extension?.go2rtc_ingress) return;
-
-        const mode = extension?.live_provider === "webrtc" ? "webrtc" : "mse";
-        const key = `${streamName}|${mode}`;
-        if (this.go2rtcIngressKey === key && (this.go2rtcIngressFrameUrl || this.go2rtcIngressFailed)) return;
-
-        this.go2rtcIngressKey = key;
-        this.go2rtcIngressFrameUrl = "";
-        this.go2rtcIngressFailed = false;
+        }, 5000);
 
         try {
-            const sessionResult = await this.hass.callWS({
-                type: "supervisor/api",
-                endpoint: "/ingress/session",
-                method: "post",
-            });
-
-            const session = sessionResult?.session;
-            if (!session) throw new Error("Supervisor did not return an ingress session");
-
-            document.cookie =
-                `ingress_session=${session}; path=/; SameSite=Lax` +
-                (window.location.protocol === "https:" ? "; Secure" : "");
-
-            let ingressUrl = extension?.go2rtc_stream_url || extension?.go2rtc_url || "";
-
-            if (!ingressUrl) {
-                const configuredSlug = extension?.go2rtc_addon_slug || "";
-                let addonInfo: any = undefined;
-
-                if (configuredSlug) {
-                    try {
-                        addonInfo = await this.hass.callWS({
-                            type: "supervisor/api",
-                            endpoint: `/addons/${configuredSlug}/info`,
-                            method: "get",
-                        });
-                    } catch (err) {
-                        console.warn(`SIP-Core go2rtc add-on slug ${configuredSlug} failed, trying auto-discovery`, err);
-                    }
-                }
-
-                if (!addonInfo) {
-                    const addonsResult = await this.hass.callWS({
-                        type: "supervisor/api",
-                        endpoint: "/addons",
-                        method: "get",
-                    });
-
-                    const addons = addonsResult?.addons || [];
-                    const go2rtcAddon = addons.find((addon: any) => {
-                        const slug = String(addon?.slug || "").toLowerCase();
-                        const name = String(addon?.name || "").toLowerCase();
-                        return slug.includes("go2rtc") || name.includes("go2rtc");
-                    });
-
-                    if (go2rtcAddon?.slug) {
-                        addonInfo = await this.hass.callWS({
-                            type: "supervisor/api",
-                            endpoint: `/addons/${go2rtcAddon.slug}/info`,
-                            method: "get",
-                        });
-                    }
-                }
-
-                ingressUrl = addonInfo?.ingress_url || addonInfo?.ingress_entry || "";
-            }
-
-            if (!ingressUrl) {
-                throw new Error("No go2rtc ingress URL available. Configure go2rtc_addon_slug or go2rtc_url.");
-            }
-
-            let url = ingressUrl.trim();
-            if (url.includes("/api/homekit")) {
-                url = url.split("/api/homekit")[0];
-            } else if (url.includes("/api/webtorrent")) {
-                url = url.split("/api/webtorrent")[0];
-            }
-
-            if (!url.includes("stream.html")) {
-                url = `${url.replace(/\/$/, "")}/stream.html`;
-            }
-
-            const separator = url.includes("?") ? "&" : "?";
-
-            if (this.go2rtcIngressKey === key) {
-                this.go2rtcIngressFrameUrl = `${url}${separator}` +
-                    `src=${encodeURIComponent(streamName)}` +
-                    `&mode=${encodeURIComponent(mode)}` +
-                    `&width=100%`;
-                this.requestUpdate();
-            }
-        } catch (err) {
-            console.warn("SIP-Core could not create go2rtc Ingress session, falling back", err);
-            if (this.go2rtcIngressKey === key) {
-                this.go2rtcIngressFailed = true;
-                this.requestUpdate();
-            }
+            await sipCore.endCall();
+        } catch (error) {
+            window.clearTimeout(timeout);
+            window.removeEventListener("sipcore-call-ended", onCallEnded);
+            console.error("SIP Core: could not end the call.", error);
+            this.requestUpdate();
         }
     }
 
     renderCameraStream(camera: string) {
-        this.hass = sipCore.hass || this.hass;
+        // Store camera for updates
+        this.currentCamera = camera;
 
-        if (this.currentCamera !== camera) {
-            this.currentCamera = camera;
-            this.cameraStreamFailed = false;
-            this.go2rtcIngressKey = "";
-            this.go2rtcIngressFrameUrl = "";
-            this.go2rtcIngressFailed = false;
-            this.cameraImageCacheBuster = Date.now();
-        }
+        // Check if WebRTC Camera component is available for low-latency streaming
+        const hasWebRTC = customElements.get('webrtc-camera');
 
-        if (!this.hass?.states?.[camera]) {
-            console.warn(`Camera entity ${camera} was not found, cannot render SIP call camera stream.`);
-            return html``;
-        }
+        if (hasWebRTC) {
+            // Use WebRTC for low-latency streaming
+            // Schedule configuration after render
+            requestAnimationFrame(() => this.updateWebRTCCamera());
 
-        const extension = this.config.extensions[sipCore.remoteExtension || ""];
-        const streamName = extension?.stream_name || extension?.go2rtc_stream || "";
-        const go2rtcFrameUrl = this.getGo2RTCFrameUrl(extension);
-
-        if (extension?.go2rtc_ingress && streamName && !this.go2rtcIngressFailed) {
-            this.stopCameraRefresh();
-            this.ensureGo2RTCIngressFrameUrl(extension);
-
-            if (this.go2rtcIngressFrameUrl) {
-                return html`
-                    <iframe
-                        class="sip-camera-frame"
-                        src=${this.go2rtcIngressFrameUrl}
-                        allow="autoplay; fullscreen; microphone; camera"
-                    ></iframe>
-                `;
-            }
-
+            return html`<webrtc-camera></webrtc-camera>`;
+        } else {
+            // Fall back to standard Home Assistant camera stream (higher latency)
             return html`
-                <img
-                    class="sip-camera-image"
-                    alt=""
-                    src=${this.getCameraImageUrl(camera)}
-                />
+                <ha-camera-stream
+                    allow-exoplayer
+                    muted
+                    .hass=${this.hass}
+                    .stateObj=${this.hass.states[camera]}
+                ></ha-camera-stream>
             `;
         }
-
-        if (go2rtcFrameUrl) {
-            this.stopCameraRefresh();
-
-            return html`
-                <iframe
-                    class="sip-camera-frame"
-                    src=${go2rtcFrameUrl}
-                    allow="autoplay; fullscreen; microphone; camera"
-                ></iframe>
-            `;
-        }
-
-        this.ensureCameraRefresh(camera);
-
-        return html`
-            <img
-                class="sip-camera-image"
-                alt=""
-                src=${this.getCameraImageUrl(camera)}
-            />
-        `;
     }
 
     render() {
-        const outputOptions = [
-            { value: DEFAULT_AUDIO_DEVICE_ID, label: "Default Output" },
-            ...this.outputDevices.map((device) => ({
-                value: device.deviceId,
-                label: device.label || "Audio output",
-            })),
-        ];
-        const inputOptions = [
-            { value: DEFAULT_AUDIO_DEVICE_ID, label: "Default Input" },
-            ...this.inputDevices.map((device) => ({
-                value: device.deviceId,
-                label: device.label || "Audio input",
-            })),
-        ];
-        this.hass = sipCore.hass || this.hass;
-        this.config = (sipCore.config?.popup_config || this.config) as PopupConfig;
-
         let camera: string = "";
         let statusText;
         let phoneIcon: string;
+        const dialogThemeStyle = this.config?.dark_mode
+            ? "color-scheme: dark; --ha-dialog-surface-background: #111318; --card-background-color: #111318; --ha-card-background: #111318; --mdc-theme-surface: #111318; --primary-background-color: #111318; --secondary-background-color: #292d35; --primary-text-color: #f4f5f7; --text-primary-color: #f4f5f7; --secondary-text-color: #b6bbc5; --divider-color: rgba(255, 255, 255, 0.12);"
+            : "";
         let remoteName = this.config?.extensions[sipCore.remoteExtension || ""]?.name || sipCore.remoteName;
 
         switch (sipCore.callState) {
@@ -588,67 +542,110 @@ class SIPCallDialog extends LitElement {
         }
 
         return html`
-            ${this.configuratorOpen ? html`
-                <ha-dialog open @closed=${() => {
-                    this.configuratorOpen = false;
-                    if (!this.open) this.closePopup();
-                }} prevent-scrim-close data-domain="camera" ?large=${this.config.large}>
-                    <ha-dialog-header slot="header">
-                        <ha-icon-button
-                            slot="navigationIcon"
-                            label="Back"
-                            data-dialog="close">
-                            <ha-icon .icon=${"mdi:arrow-left"}></ha-icon>
-                        </ha-icon-button>
-                        <span slot="title" .title="Call">SIP Call Settings</span>
-                    </ha-dialog-header>
-                    <div tabindex="-1" dialogInitialFocus class="form">
-                        <ha-select
-                            naturalMenuWidth
-                            fixedMenuPosition
-                            icon
-                            label=${"Audio Output"}
-                            .value=${sipCore.AudioOutputId ?? DEFAULT_AUDIO_DEVICE_ID}
-                            .options=${outputOptions}
-                            @selected=${this.handleAudioOutputChange}
-                            @closed="${(event: { stopPropagation: () => any }) => event.stopPropagation()}">
-                        </ha-select>
-                        <ha-select
-                            naturalMenuWidth
-                            fixedMenuPosition
-                            icon
-                            label=${"Audio Input"}
-                            .value=${sipCore.AudioInputId ?? DEFAULT_AUDIO_DEVICE_ID}
-                            .options=${inputOptions}
-                            @selected=${this.handleAudioInputChange}
-                            @closed="${(event: { stopPropagation: () => any }) => event.stopPropagation()}">
-                        </ha-select>
-                        <ha-settings-row>
-                            <span slot="heading">Logged in as ${sipCore.user.ha_username} <span style="color: gray;">(${sipCore.user.extension})</span></span>
-                            <span slot="description">The current user used to log in to the SIP server. You can configure users in the SIP Core options</span>
-                        </ha-settings-row>
-                        <ha-settings-row>
-                            <span slot="heading">Is ${sipCore.registered ? "registered" : "not registered"} <span style="color: gray;">(${sipCore.registered ? "true" : "false"})</span></span>
-                            <span slot="description">The current registration status of the SIP client. If not registered, check browser console and Asterisk logs for more information</span>
-                        </ha-settings-row>
-                        <ha-settings-row>
-                            <span slot="heading">Call state is ${sipCore.callState}</span>
-                            <span slot="description">The current call state of the SIP client</span>
-                        </ha-settings-row>
-                        <ha-settings-row>
-                            <span slot="heading">SIP-Core <span style="color: gray;">v${sipCore.version}</span></span>
-                            <span slot="description">The main SIP call system, created by Jordy Kuhne</span>
-                        </ha-settings-row>
-                    </div>
-                </ha-dialog>
-            ` : ``}
+            <ha-dialog ?open=${this.configuratorOpen} @closed=${() => {
+            this.configuratorOpen = false;
+            if (!this.open) this.closePopup();
+        }} hideActions flexContent .heading=${true} data-domain="camera" ?large=${this.config.large}>
+                <ha-dialog-header slot="heading">
+                    <ha-icon-button-prev
+                        slot="navigationIcon"
+                        @click=${() => {
+                            this.configuratorOpen = false;
+                            this.openPopup();
+                        }}>
+                    </ha-icon-button-prev>
+                    <span slot="title" .title="Call">SIP Call Settings</span>
+                </ha-dialog-header>
+                <div tabindex="-1" dialogInitialFocus class="form">
+                    <ha-select
+                        naturalMenuWidth
+                        fixedMenuPosition
+                        icon
+                        label=${"Audio Output"}
+                        .value="${sipCore.AudioOutputId || "null"}"
+                        @selected=${this.handleAudioOutputChange}
+                        @closed="${(event: { stopPropagation: () => any }) => event.stopPropagation()}">
+                        <ha-list-item
+                            graphic="icon"
+                            .value="${"null"}"
+                            ?selected=${sipCore.AudioOutputId === null}>
+                            Default Output
+                            <ha-icon slot="graphic" .icon=${"mdi:headphones"}></ha-icon>
+                        </ha-list-item>
+                        ${this.outputDevices.map(
+                            (device) => html`
+                                <ha-list-item
+                                    graphic="icon"
+                                    .value="${device.deviceId}"
+                                    ?selected=${sipCore.AudioOutputId === device.deviceId}
+                                >
+                                    ${device.label}
+                                    <ha-icon slot="graphic" .icon=${"mdi:headphones"}></ha-icon>
+                                </ha-list-item>
+                            `,
+                        )}
+                        <ha-icon slot="icon" .icon=${"mdi:headphones"}></ha-icon>
+                    </ha-select>
+                    <ha-select
+                        naturalMenuWidth
+                        fixedMenuPosition
+                        icon
+                        label=${"Audio Input"}
+                        .value="${sipCore.AudioInputId || "null"}"
+                        @selected=${this.handleAudioInputChange}
+                        @closed="${(event: { stopPropagation: () => any }) => event.stopPropagation()}">
+                        <ha-list-item
+                            graphic="icon"
+                            .value="${"null"}"
+                            ?selected=${sipCore.AudioInputId === null}>
+                            Default Input
+                            <ha-icon slot="graphic" .icon=${"mdi:microphone"}></ha-icon>
+                        </ha-list-item>
+                        ${this.inputDevices.map(
+                            (device) => html`
+                                <ha-list-item
+                                    graphic="icon"
+                                    .value="${device.deviceId}"
+                                    ?selected=${sipCore.AudioInputId === device.deviceId}
+                                >
+                                    ${device.label}
+                                    <ha-icon slot="graphic" .icon=${"mdi:microphone"}></ha-icon>
+                                </ha-list-item>
+                            `,
+                        )}
+                        <ha-icon slot="icon" .icon=${"mdi:microphone"}></ha-icon>
+                    </ha-select>
+                    <ha-settings-row>
+                        <span slot="heading">Logged in as ${sipCore.user.ha_username} <span style="color: gray;">(${
+            sipCore.user.extension
+        })</span></span>
+                        <span slot="description">The current user used to log in to the SIP server. You can configure users in the SIP Core options</span> 
+                    </ha-settings-row>
+                    <ha-settings-row>
+                        <span slot="heading">Is ${
+                            sipCore.registered ? "registered" : "not registered"
+                        } <span style="color: gray;">(${sipCore.registered ? "true" : "false"})</span></span>
+                        <span slot="description">The current registration status of the SIP client. If not registered, check browser console and Asterisk logs for more information</span>
+                    </ha-settings-row>
+                    <ha-settings-row>
+                        <span slot="heading">Call state is ${sipCore.callState}</span>
+                        <span slot="description">The current call state of the SIP client</span>
+                    </ha-settings-row>
+                    <ha-settings-row>
+                        <span slot="heading">SIP-Core <span style="color: gray;">v${sipCore.version}</span></span>
+                        <span slot="description">The main SIP call system, created by Jordy Kuhne</span> 
+                    </ha-settings-row>
+                </div>
+            </ha-dialog>
 
-            <ha-dialog ?open=${this.open} @closed=${
+            <ha-dialog ?open=${this.open} ?dark=${this.config.dark_mode === true} style=${dialogThemeStyle} @closed=${
             this.closePopup
-        } data-domain="camera" ?large=${this.config.large}>
-                <ha-dialog-header slot="header">
+        } .preventScrimClose=${true} hideActions flexContent .heading=${true} data-domain="camera" .width=${
+            (this.expanded ?? Boolean(this.config.large)) ? "large" : "medium"
+        }>
+                <ha-dialog-header slot="heading">
                     <ha-icon-button
-                        data-dialog="close"
+                        dialogAction="cancel"
                         slot="navigationIcon"
                         label="Close">
                         <ha-icon .icon=${"mdi:close"}></ha-icon>
@@ -662,8 +659,6 @@ class SIPCallDialog extends LitElement {
                         slot="actionItems"
                         label="Settings"
                         @click="${async () => {
-                            this.configuratorOpen = false;
-                            await this.updateComplete;
                             this.outputDevices = await sipCore.getAudioDevices(AUDIO_DEVICE_KIND.OUTPUT);
                             this.inputDevices = await sipCore.getAudioDevices(AUDIO_DEVICE_KIND.INPUT);
                             this.configuratorOpen = true;
@@ -671,9 +666,20 @@ class SIPCallDialog extends LitElement {
                         }}">
                         <ha-icon .icon=${"mdi:cog-outline"}></ha-icon>
                     </ha-icon-button>
-                    <ha-dropdown
+                    <ha-icon-button
                         slot="actionItems"
-                        placement="bottom-end"
+                        label=${(this.expanded ?? Boolean(this.config.large)) ? "Restore popup size" : "Enlarge popup"}
+                        @click=${() => {
+                            this.expanded = !(this.expanded ?? Boolean(this.config.large));
+                            this.requestUpdate();
+                        }}>
+                        <ha-icon .icon=${(this.expanded ?? Boolean(this.config.large)) ? "mdi:fullscreen-exit" : "mdi:fullscreen"}></ha-icon>
+                    </ha-icon-button>
+                    <ha-button-menu
+                        corner="BOTTOM_END"
+                        menucorner="END"
+                        slot="actionItems"
+                        fixed
                         @closed="${(event: { stopPropagation: () => any }) => event.stopPropagation()}"
                     >
                         <ha-icon-button
@@ -681,21 +687,27 @@ class SIPCallDialog extends LitElement {
                             label="More">
                             <ha-icon .icon=${"mdi:dots-vertical"}></ha-icon>
                         </ha-icon-button>
-                        <ha-dropdown-item
+                        <ha-list-item
+                            graphic="icon"
+                            hasmeta
                             @click="${() => {
                                 window.open("https://tech7fox.github.io/sip-hass-docs", "_blank");
                             }}">
-                            <ha-icon slot="icon" .icon=${"mdi:bookshelf"}></ha-icon>
                             Documentation
-                        </ha-dropdown-item>
-                        <ha-dropdown-item
+                            <ha-icon slot="graphic" .icon=${"mdi:bookshelf"}></ha-icon>
+                            <ha-icon slot="meta" .icon=${"mdi:open-in-new"}></ha-icon>
+                        </ha-list-item>
+                        <ha-list-item
+                            graphic="icon"
+                            hasmeta
                             @click="${() => {
                                 window.open("https://github.com/TECH7Fox/sipcore-hass-integration", "_blank");
                             }}">
-                            <ha-icon slot="icon" .icon=${"mdi:github"}></ha-icon>
                             Github
-                        </ha-dropdown-item>
-                    </ha-dropdown>
+                            <ha-icon slot="graphic" .icon=${"mdi:github"}></ha-icon>
+                            <ha-icon slot="meta" .icon=${"mdi:open-in-new"}></ha-icon>
+                        </ha-list-item>
+                    </ha-button-menu>
                 </ha-dialog-header>
                 <div tabindex="-1" dialogInitialFocus>
                     <div class="content">
@@ -720,46 +732,52 @@ class SIPCallDialog extends LitElement {
                         }
                     </div>
                     <div class="bottom-row">
-                        <ha-icon-button
-                            class="accept-button"
-                            label="Answer call"
-                            @click="${() => sipCore.answerCall()}">
-                            <ha-icon .icon=${phoneIcon}></ha-icon>
-                        </ha-icon-button>
-                        <div>
+                        <div class="control-group call-group">
+                            <button
+                                type="button"
+                                class="control-button answer-button"
+                                aria-label="Answer call"
+                                @click="${() => sipCore.answerCall()}">
+                                <ha-icon .icon=${phoneIcon}></ha-icon>
+                            </button>
+                        </div>
+                        <div class="control-group action-group">
                             ${this.config.buttons.map((button) => {
                                 if (button.type === ButtonType.SERVICE_CALL) {
                                     return html`
-                                        <ha-icon-button
-                                            class="audio-button"
-                                            label="${button.label}"
+                                        <button
+                                            type="button"
+                                            class="control-button action-button ${button.icon?.toLowerCase().includes('key') ? 'key-button' : ''}"
+                                            aria-label="${button.label}"
                                             @click="${() => {
                                                 const { domain, service, ...service_data } = button.data;
                                                 this.hass.callService(domain, service, service_data);
                                             }}"
                                         >
                                             <ha-icon .icon=${button.icon}></ha-icon>
-                                        </ha-icon-button>
+                                        </button>
                                     `;
                                 } else if (button.type === ButtonType.DTMF) {
                                     return html`
-                                        <ha-icon-button
-                                            class="audio-button"
-                                            label="${button.label}"
+                                        <button
+                                            type="button"
+                                            class="control-button action-button ${button.icon?.toLowerCase().includes('key') ? 'key-button' : ''}"
+                                            aria-label="${button.label}"
                                             @click="${() => {
                                                 sipCore.RTCSession?.sendDTMF(button.data);
                                             }}"
                                         >
                                             <ha-icon .icon=${button.icon}></ha-icon>
-                                        </ha-icon-button>
+                                        </button>
                                     `;
                                 }
                             })}
                         </div>
-                        <div>
-                            <ha-icon-button
-                                class="audio-button"
-                                label="Mute audio"
+                        <div class="control-group audio-group">
+                            <button
+                                type="button"
+                                class="control-button action-button"
+                                aria-label="Mute or unmute microphone"
                                 ?disabled="${sipCore.RTCSession === null}"
                                 @click="${() => {
                                     if (sipCore.RTCSession?.isMuted().audio)
@@ -772,13 +790,13 @@ class SIPCallDialog extends LitElement {
                                         sipCore.RTCSession !== null && sipCore.RTCSession?.isMuted().audio
                                             ? "mdi:microphone-off"
                                             : "mdi:microphone"
-                                    }"
-                                </ha-icon>
-                            </ha-icon-button>
-                            <ha-icon-button
-                                class="audio-button"
-                                label="Mute video"
-                                style="display: ${sipCore.config.sip_video ? "block" : "none"}"
+                                    }"></ha-icon>
+                            </button>
+                            <button
+                                type="button"
+                                class="control-button action-button"
+                                aria-label="Mute or unmute camera"
+                                style="display: ${sipCore.config.sip_video ? "flex" : "none"}"
                                 ?disabled="${sipCore.RTCSession === null}"
                                 @click="${() => {
                                     if (sipCore.RTCSession?.isMuted().video)
@@ -791,19 +809,18 @@ class SIPCallDialog extends LitElement {
                                         sipCore.RTCSession !== null && sipCore.RTCSession?.isMuted().video
                                             ? "mdi:video-off"
                                             : "mdi:video"
-                                    }"
-                                ></ha-icon>
-                            </ha-icon-button>
+                                    }"></ha-icon>
+                            </button>
                         </div>
-                        <ha-icon-button
-                            class="deny-button"
-                            label="End call"
-                            @click="${() => {
-                                sipCore.endCall();
-                                this.closePopup();
-                            }}">
-                            <ha-icon .icon=${"mdi:phone-off"}></ha-icon>
-                        </ha-icon-button>
+                        <div class="control-group call-group">
+                            <button
+                                type="button"
+                                class="control-button end-call-button"
+                                aria-label="End call"
+                                @click="${() => this.endCallAndClose()}">
+                                <ha-icon .icon=${"mdi:phone-hangup"}></ha-icon>
+                            </button>
+                        </div>
                     </div>
                 </div>
             </ha-dialog>
@@ -814,20 +831,15 @@ class SIPCallDialog extends LitElement {
 
     }
 
-    private selectedAudioDeviceId(event: Event): string | null {
-        const selected = event as CustomEvent<{ value?: string }>;
-        const target = event.target as HTMLSelectElement;
-        const value = selected.detail?.value ?? target.value;
-        return !value || value === DEFAULT_AUDIO_DEVICE_ID ? null : value;
-    }
-
     private handleAudioInputChange(event: Event) {
-        sipCore.AudioInputId = this.selectedAudioDeviceId(event);
+        const select = event.target as HTMLSelectElement;
+        sipCore.AudioInputId = select.value === "null" ? null : select.value;
         this.requestUpdate();
     }
 
     private handleAudioOutputChange(event: Event) {
-        sipCore.AudioOutputId = this.selectedAudioDeviceId(event);
+        const select = event.target as HTMLSelectElement;
+        sipCore.AudioOutputId = select.value === "null" ? null : select.value;
         this.requestUpdate();
     }
 

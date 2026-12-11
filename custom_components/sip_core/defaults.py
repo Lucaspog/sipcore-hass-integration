@@ -37,6 +37,7 @@ sip_config = {
     "popup_config": {
         "auto_open": True,
         "large": False,
+        "dark_mode": False,
         "hide_header_button": False,
         "buttons": [
             {
